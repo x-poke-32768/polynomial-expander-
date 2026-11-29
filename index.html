@@ -1,0 +1,295 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>多項式展開装置</title>
+<style>
+body {
+  font-family: sans-serif;
+  max-width: 850px;
+  margin: 30px auto;
+  padding: 16px;
+  background: #f5f7fa;
+  color: #222;
+}
+h1 { color: #2457a6; }
+textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 14px;
+  font-size: 18px;
+  border: 1px solid #aaa;
+  border-radius: 8px;
+}
+button {
+  padding: 13px 25px;
+  margin-top: 12px;
+  background: #2457a6;
+  color: white;
+  border: 0;
+  border-radius: 8px;
+  font-size: 17px;
+}
+.panel {
+  background: white;
+  padding: 18px;
+  margin-top: 18px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.step {
+  border-bottom: 1px solid #ddd;
+  padding: 12px 0;
+  line-height: 1.8;
+}
+.result {
+  font-size: 22px;
+  font-weight: bold;
+  color: #176b39;
+}
+.error { color: #c22; }
+</style>
+</head>
+<body>
+
+<h1>多項式展開装置</h1>
+<p>展開したい式を入力してください。</p>
+
+<textarea id="formula" rows="3">(x+y)^3</textarea>
+<br>
+<button onclick="calculate()">展開する</button>
+
+<div class="panel">
+<h2>途中計算</h2>
+<div id="steps"></div>
+</div>
+
+<div class="panel">
+<h2>展開結果</h2>
+<div id="result" class="result"></div>
+</div>
+
+<script>
+function tokenize(s) {
+  const re = /\s*([0-9]+|[a-zA-Z]|[()+\-*^])/gy;
+  let a = [], pos = 0, m;
+  while (pos < s.length) {
+    re.lastIndex = pos;
+    m = re.exec(s);
+    if (!m) throw Error("読み取れない文字があります: " + s[pos]);
+    a.push(m[1]);
+    pos = re.lastIndex;
+  }
+
+  const out = [];
+  for (let i = 0; i < a.length; i++) {
+    if (i > 0) {
+      const p = a[i-1], n = a[i];
+      if (
+        (/^[0-9a-zA-Z]$/.test(p) || p === ")") &&
+        (/^[0-9a-zA-Z]$/.test(n) || n === "(")
+      ) out.push("*");
+    }
+    out.push(a[i]);
+  }
+  return out;
+}
+
+function parse(s) {
+  const t = tokenize(s);
+  let i = 0;
+
+  function primary() {
+    const v = t[i++];
+    if (v === "(") {
+      const n = addExpr();
+      if (t[i++] !== ")") throw Error("括弧が閉じていません");
+      return n;
+    }
+    if (/^[0-9]+$/.test(v)) return {type:"num", value:BigInt(v)};
+    if (/^[a-zA-Z]$/.test(v)) return {type:"var", value:v};
+    throw Error("式の形式が正しくありません");
+  }
+
+  function power() {
+    let n = primary();
+    if (t[i] === "^") {
+      i++;
+      const e = t[i++];
+      if (!/^[0-9]+$/.test(e) || Number(e) > 30)
+        throw Error("指数は0から30までの整数にしてください");
+      n = {type:"pow", left:n, exp:Number(e)};
+    }
+    return n;
+  }
+
+  function unary() {
+    if (t[i] === "+") { i++; return unary(); }
+    if (t[i] === "-") {
+      i++;
+      return {type:"neg", left:unary()};
+    }
+    return power();
+  }
+
+  function mulExpr() {
+    let n = unary();
+    while (t[i] === "*") {
+      i++;
+      n = {type:"mul", left:n, right:unary()};
+    }
+    return n;
+  }
+
+  function addExpr() {
+    let n = mulExpr();
+    while (t[i] === "+" || t[i] === "-") {
+      const op = t[i++];
+      n = {type:op === "+" ? "add" : "sub",
+           left:n, right:mulExpr()};
+    }
+    return n;
+  }
+
+  const n = addExpr();
+  if (i !== t.length) throw Error("式の最後を確認してください");
+  return n;
+}
+
+function mono(vars) {
+  return [...vars.entries()]
+    .filter(([v,e]) => e !== 0)
+    .sort((a,b)=>a[0].localeCompare(b[0]))
+    .map(([v,e])=>v+(e===1?"":"^"+e))
+    .join("*");
+}
+
+function varsOf(k) {
+  const m = new Map();
+  if (!k) return m;
+  for (const p of k.split("*")) {
+    const a = p.match(/^([a-zA-Z])(?:\^([0-9]+))?$/);
+    m.set(a[1], Number(a[2] || 1));
+  }
+  return m;
+}
+
+function mulKey(a,b) {
+  const m = varsOf(a);
+  for (const [v,e] of varsOf(b))
+    m.set(v,(m.get(v)||0)+e);
+  return mono(m);
+}
+
+function termText(k,c) {
+  if (c === 0n) return "0";
+  const v = k ? k.replace(/\*/g,"") : "";
+  if (!v) return c.toString();
+  if (c === 1n) return v;
+  if (c === -1n) return "-" + v;
+  return c.toString() + v;
+}
+
+function polyText(p) {
+  const entries = [...p.entries()].filter(x=>x[1]!==0n);
+  entries.sort((a,b)=>{
+    const da = [...varsOf(a[0]).values()].reduce((x,y)=>x+y,0);
+    const db = [...varsOf(b[0]).values()].reduce((x,y)=>x+y,0);
+    return db-da || a[0].localeCompare(b[0]);
+  });
+  if (!entries.length) return "0";
+  return entries.map(([k,c],i)=>{
+    const s = termText(k,c);
+    if (i===0) return s;
+    return c < 0n ? " - "+termText(k,-c) : " + "+s;
+  }).join("");
+}
+
+function rawTerm(k,c) {
+  if (!k) return c.toString();
+  if (c===1n) return k.replace(/\*/g,"·");
+  if (c===-1n) return "-"+k.replace(/\*/g,"·");
+  return c.toString()+"·"+k.replace(/\*/g,"·");
+}
+
+function addPoly(a,b,sign=1n) {
+  const p = new Map(a);
+  for (const [k,c] of b)
+    p.set(k,(p.get(k)||0n)+sign*c);
+  return p;
+}
+
+let logs = [];
+
+function multiply(a,b) {
+  logs.push("分配法則: ("+polyText(a)+") × ("+polyText(b)+")");
+  const p = new Map();
+  const raw = [];
+
+  for (const [ka,ca] of a) {
+    for (const [kb,cb] of b) {
+      const k = mulKey(ka,kb);
+      const c = ca*cb;
+      p.set(k,(p.get(k)||0n)+c);
+      raw.push(rawTerm(k,c));
+    }
+  }
+
+  logs.push("各項の積: "+raw.join(" + ").replace(/\+ -/g,"- "));
+  logs.push("積を整理: "+polyText(p));
+  return p;
+}
+
+function expand(n) {
+  if (n.type==="num") return new Map([["",n.value]]);
+  if (n.type==="var") return new Map([[n.value,1n]]);
+  if (n.type==="neg") {
+    const p = expand(n.left);
+    return new Map([...p].map(([k,c])=>[k,-c]));
+  }
+  if (n.type==="add" || n.type==="sub") {
+    const a = expand(n.left), b = expand(n.right);
+    return addPoly(a,b,n.type==="add"?1n:-1n);
+  }
+  if (n.type==="mul") {
+    return multiply(expand(n.left),expand(n.right));
+  }
+  if (n.type==="pow") {
+    let p = new Map([["",1n]]);
+    const base = expand(n.left);
+    for (let i=0;i<n.exp;i++) p=multiply(p,base);
+    return p;
+  }
+  throw Error("計算できない式です");
+}
+
+function calculate() {
+  const steps = document.getElementById("steps");
+  const result = document.getElementById("result");
+  steps.innerHTML = "";
+  result.textContent = "";
+  logs = [];
+
+  try {
+    const expression = document.getElementById("formula").value;
+    const ast = parse(expression);
+    const answer = expand(ast);
+
+    for (const s of logs) {
+      const div = document.createElement("div");
+      div.className = "step";
+      div.textContent = s;
+      steps.appendChild(div);
+    }
+
+    result.textContent = polyText(answer);
+  } catch(e) {
+    result.textContent = "エラー: " + e.message;
+    result.className = "error";
+  }
+}
+</script>
+</body>
+</html>
